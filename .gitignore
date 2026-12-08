@@ -1,0 +1,5 @@
+**/bin/
+**/obj/
+.vs/
+TestResults/
+gate-result.local.json

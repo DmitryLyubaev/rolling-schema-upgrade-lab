@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rollout:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet restore tests/Upgrade.Tests.csproj --locked-mode
+      - name: Run the V1 compatibility gate against the immediate candidate
+        id: candidate
+        continue-on-error: true
+        env:
+          LAB_GATE_MIGRATION: candidate
+          LAB_GATE_RESULT: ${{ runner.temp }}/candidate-gate.json
+        run: dotnet test --project tests/Upgrade.Tests.csproj --configuration Release --no-restore --filter-method UpgradeTests.GateRequiresV1Write
+      - name: Require the candidate block for SQLSTATE 23502
+        env:
+          GATE_OUTCOME: ${{ steps.candidate.outcome }}
+        run: |
+          test "$GATE_OUTCOME" = failure
+          jq -e '.plan == "candidate" and .initialRows == 2 and .nullsBeforeWrite == 0
+            and .httpStatus == 500 and .sqlState == "23502" and .column == "dispatch_method"
+            and .inserted == false' "$RUNNER_TEMP/candidate-gate.json"
+          cat "$RUNNER_TEMP/candidate-gate.json"
+          printf '\n### Candidate blocked\n\nV1 received HTTP 500 and PostgreSQL SQLSTATE 23502 on dispatch_method.\n' >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify the staged rollout
+        run: dotnet test --project tests/Upgrade.Tests.csproj --configuration Release --no-restore --output Detailed
